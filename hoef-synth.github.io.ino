@@ -3,23 +3,21 @@
 #include <Wire.h>
 #include <SPI.h>
 #include <vector>
+#include <FS.h>
+#include <WebServer.h>
 // instaladas
-#include "PCF8575.h"
 #include "TFT_eSPI.h"
 #include "Adafruit_MCP4725.h"
-#include "rotaryDecoder8.h"
+
 // proprias
 #include "dac.h"
-#include "encoder_click.h"
-#include "lcd.h"
-#include "encoder.h"
+#include "web_interface.h"
+
 #include "config.h"
 
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 // shared data
-int32_t steps[NUM_STEPS] = {0};
-// output only data
-int32_t output_steps[NUM_STEPS] = {0};
+int32_t steps[8] = {0};
 int current_step = 0;
 bool halfBeat = false;
 bool updated = false;
@@ -33,8 +31,6 @@ TaskHandle_t saida;
 
 hw_timer_t *timer = NULL;
 
-SemaphoreHandle_t i2cMutex;
-
 void outputClockGate()
 {
   if (!output_flag || CLK_GATE_ENABLED == 0)
@@ -43,11 +39,10 @@ void outputClockGate()
   }
   if (!halfBeat)
   {
-    debug();
     dacUpdate = true;
 
     digitalWrite(PIN_CLOCK, HIGH);
-    digitalWrite(PIN_GATE, is_step_active(current_step) ? HIGH : LOW);
+    digitalWrite(PIN_GATE, steps[current_step] != 0 ? HIGH : LOW);
 
     halfBeat = true;
   }
@@ -56,7 +51,7 @@ void outputClockGate()
     digitalWrite(PIN_CLOCK, LOW);
     digitalWrite(PIN_GATE, LOW);
 
-    current_step = (current_step + 1) % NUM_STEPS;
+    current_step = (current_step + 1) % 8;
 
     halfBeat = false;
   }
@@ -69,48 +64,10 @@ void IRAM_ATTR outputFlag()
   output_flag = true;
 }
 
-void debug()
-{
-  if (DEBUG == 0)
-  {
-    return;
-  }
-  Serial.print("Steps: ");
-  for (int i = 0; i < 8; i++)
-  {
-    if (is_step_active(i))
-    {
-      Serial.print(output_steps[i]);
-    }
-    else
-    {
-      Serial.print("-");
-    }
-    Serial.print(" ");
-  }
-  Serial.print("\n");
-
-  Serial.print(" BPM: ");
-  Serial.print(get_bpm_value());
-  Serial.println();
-}
-
-// copia o shared para output_steps
-void update_output_steps_value()
-{
-  portENTER_CRITICAL(&mux);
-  memcpy(output_steps, steps, sizeof(steps));
-  portEXIT_CRITICAL(&mux);
-}
-
 void update_steps_value()
 {
-  int32_t tmp[NUM_STEPS];
-  for (uint8_t i = 0; i < NUM_STEPS; i++)
-  {
-    tmp[i] = mux_encoder_get_values(i);
-  }
-
+  int tmp[8];
+  getSteps(tmp);
   portENTER_CRITICAL(&mux);
   memcpy(steps, tmp, sizeof(steps));
   portEXIT_CRITICAL(&mux);
@@ -119,20 +76,19 @@ void update_steps_value()
 // Código executado pelo Núcleo 1
 void output_task(void *pvParameters)
 {
-  int bpm = get_bpm_value();
+  int bpm = getBpm();
   int loop_bpm = bpm;
   while (true)
   {
-    update_output_steps_value();
-    if (is_bpm_active())
+    if (getBpm() != 0)
     {
-      loop_bpm = get_bpm_value();
+      loop_bpm = getBpm();
     }
     outputClockGate(); // atualiza dacUpdate quando output_flag == TRUE && halfBeat == FALSE
     if (dacUpdate)
     {
       dacUpdate = false;
-      dac_output(output_steps[current_step] / 12.0f);
+      dac_output(steps[current_step] / 12.0f);
     }
 
     if (loop_bpm != bpm)
@@ -144,10 +100,6 @@ void output_task(void *pvParameters)
 
       timerAlarm(timer, usPorMeioBeat, true, 0);
     }
-    if (updated)
-    {
-      lcd_output(output_steps, bpm, NUM_STEPS);
-    }
     vTaskDelay(50 / portTICK_PERIOD_MS); // Pausa de 0,5 segundo
   }
 }
@@ -157,8 +109,7 @@ void input_task(void *pvParameters)
 {
   while (true)
   {
-    updated = mux_encoder_update();
-    encoder_click_update();
+    updated = web_loop();
     if (updated)
     {
       update_steps_value();
@@ -173,12 +124,8 @@ void setup()
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(I2C_CLOCK_FREQUENCY);
 
-  i2cMutex = xSemaphoreCreateMutex();
-
-  lcd_setup();
-  mux_encoder_setup();
   dac_setup();
-  encoder_click_setup();
+  web_setup();
 
   if (CLK_GATE_ENABLED == 1)
   {
@@ -192,7 +139,7 @@ void setup()
 
   timer = timerBegin(1000000);
   timerAttachInterrupt(timer, &outputFlag);
-  uint64_t usPorBatida = 60000000ULL / get_bpm_value();
+  uint64_t usPorBatida = 60000000ULL / getBpm();
   uint64_t usPorMeioBeat = usPorBatida / 2;
 
   timerAlarm(timer, usPorMeioBeat, true, 0);

@@ -5,9 +5,8 @@
 #include "config.h"
 
 Adafruit_MCP4725 dac;
-long MAX_VALUE = pow(2, DAC_RESOLUTION);
+long MAX_VALUE = pow(2, DAC_RESOLUTION) - 1;
 // criado no setup da main
-extern SemaphoreHandle_t i2cMutex;
 
 void dac_setup(void)
 {
@@ -15,7 +14,9 @@ void dac_setup(void)
     {
         return;
     }
-    dac.begin(DAC_I2C_ADDR);
+    if(!dac.begin(DAC_I2C_ADDR)) {
+        Serial.println("DAC HAD NOT BEEN SET UP PROPERLY");
+    }
 }
 
 uint16_t volts_to_dac_output(float volts)
@@ -42,7 +43,8 @@ void dac_output(float volts)
             volts);
         valor = 0;
     }
-    xSemaphoreTake(i2cMutex, portMAX_DELAY);
-    dac.setVoltage(valor, false);
-    xSemaphoreGive(i2cMutex);
+    bool v = dac.setVoltage(valor, false);
+    Serial.print(v ? " S " : " N " );
+    Serial.print(valor);
+    Serial.println(" ");
 }
